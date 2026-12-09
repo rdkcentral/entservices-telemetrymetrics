@@ -92,13 +92,14 @@ public:
         m_condition_variable.notify_one();
     }
 
-    void OnContainerStopped(const string& containerId, const string& name) override
+    void OnContainerStopped(const string& containerId, const string& name, int32_t exitCode) override
     {
         TEST_LOG("OnContainerStopped event triggered ***\n");
         std::unique_lock<std::mutex> lock(m_mutex);
 
         TEST_LOG("OnContainerStopped received (CONTAINER ID): %s\n", containerId.c_str());
         TEST_LOG("OnContainerStopped received (NAME): %s\n", name.c_str());
+        TEST_LOG("OnContainerStopped received (EXIT CODE): %d\n", exitCode);
         /* Notify the requester thread. */
         m_event_signalled |= ON_CONTAINER_STOPPED;
         m_condition_variable.notify_one();
@@ -162,6 +163,7 @@ public:
     uint32_t CreateOCIContainerInterfaceObject();
 
     StateChangeListener storedListener = nullptr;
+    StateChangeListenerWithStatus storedListenerWithStatus = nullptr;
     const void* storedCbParams = nullptr;
     OmiErrorListener storedOmiListener = nullptr;
     const void* storedOmiCbParams = nullptr;
@@ -170,6 +172,13 @@ public:
     {
         if (storedListener) {
             storedListener(id, name, state, storedCbParams);
+        }
+
+        void triggerStateChangeEventWithStatus(int32_t id, const std::string& name, IDobbyProxyEvents::ContainerState state, int32_t exitCode)
+        {
+            if (storedListenerWithStatus) {
+                storedListenerWithStatus(id, name, state, exitCode, storedCbParams);
+            }
         }
     }
 
@@ -214,6 +223,13 @@ OCIContainer_L2Test::OCIContainer_L2Test()
             storedListener = listener;
             storedCbParams = cbParams;
             return 5; // Return a mock listener ID
+        }));
+
+    EXPECT_CALL(*p_dobbyProxyMock, registerListenerWithStatus(::testing::_, ::testing::_))
+        .WillOnce(::testing::Invoke([&](const StateChangeListenerWithStatus& listener, const void* cbParams) {
+            storedListenerWithStatus = listener;
+            storedCbParams = cbParams;
+            return 6;
         }));
 
     EXPECT_CALL(*p_mockOmiProxy, registerListener(::testing::_, ::testing::_))
@@ -1921,7 +1937,7 @@ TEST_F(OCIContainer_L2Test, ContainerStopped_EventTest)
                 // as the mock does not trigger it
                 EXPECT_CALL(*p_dobbyProxyMock, listContainers())
                     .WillRepeatedly(::testing::Return(containerslist));
-                this->triggerStateChangeEvent(descriptor, containerID, IDobbyProxyEvents::ContainerState::Stopped);
+                this->triggerStateChangeEventWithStatus(descriptor, containerID, IDobbyProxyEvents::ContainerState::Stopped, 42);
 
                 signalled = notify.WaitForRequestStatus(EVNT_TIMEOUT, ON_CONTAINER_STOPPED);
                 EXPECT_TRUE(signalled & ON_CONTAINER_STOPPED);
@@ -2057,7 +2073,7 @@ TEST_F(OCIContainer_L2Test, ContainerStoppedEvent_JSONRPC)
     // as the mock does not trigger it
     EXPECT_CALL(*p_dobbyProxyMock, listContainers())
         .WillRepeatedly(::testing::Return(containerslist));
-    this->triggerStateChangeEvent(descriptor, "com.bskyb.epgui", IDobbyProxyEvents::ContainerState::Stopped);
+    this->triggerStateChangeEventWithStatus(descriptor, "com.bskyb.epgui", IDobbyProxyEvents::ContainerState::Stopped, 42);
 
     signalled = WaitForRequestStatus(EVNT_TIMEOUT, ON_CONTAINER_STOPPED);
     EXPECT_TRUE(signalled & ON_CONTAINER_STOPPED);
